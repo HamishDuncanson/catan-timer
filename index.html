@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>Catan Timer</title>
+<style>
+  html,body{height:100%;margin:0}
+  body{display:flex;flex-direction:column;align-items:center;justify-content:center;
+       background:#111;color:#eee;font-family:system-ui,sans-serif;
+       user-select:none;-webkit-user-select:none;touch-action:manipulation;cursor:pointer}
+  #t{font-size:38vw;font-weight:700;font-variant-numeric:tabular-nums;line-height:1}
+  #h{font-size:5vw;opacity:.6;margin-top:4vh}
+  #p{position:fixed;left:0;right:0;bottom:0;display:flex;overflow-x:auto;
+     scroll-snap-type:x mandatory;padding:2vh calc(50% - 10vw) 3vh;box-sizing:border-box;
+     scrollbar-width:none;touch-action:pan-x;background:rgba(0,0,0,.35);
+     -webkit-mask-image:linear-gradient(90deg,transparent,#000 35%,#000 65%,transparent);
+     mask-image:linear-gradient(90deg,transparent,#000 35%,#000 65%,transparent)}
+  #p::-webkit-scrollbar{display:none}
+  #p div{flex:0 0 20vw;text-align:center;font-size:6vw;opacity:.4;scroll-snap-align:center;
+         font-variant-numeric:tabular-nums}
+  #p div.sel{opacity:1;font-weight:700;font-size:8vw}
+  .b{position:fixed;bottom:calc(6vh + 12vw);width:17vw;height:17vw;border-radius:50%;
+     border:0;background:#2a2a2a;padding:3.5vw;box-sizing:border-box;cursor:pointer}
+  .b:active{background:#555}
+  .b svg{width:100%;height:100%;display:block}
+  /* Dead zone: taps from the bottom of the screen up to a bit above the buttons don't restart. */
+  #guard{position:fixed;left:0;right:0;bottom:0;height:calc(12vh + 35vw);cursor:default;
+         border-top:1px solid rgba(255,255,255,.08)}
+  #br{left:6.4vw} #bs{left:29.8vw} #bc{left:53.2vw} #bd{left:76.6vw}
+  body.done{animation:flash .5s steps(1) infinite}
+  @keyframes flash{0%{background:#c00}50%{background:#111}}
+</style>
+</head>
+<body>
+<div id="t">80</div>
+<div id="h">tap to start</div>
+<div id="guard"></div>
+<button class="b" id="bs" aria-label="Settlement">
+  <svg viewBox="0 0 24 24"><polygon points="4,22 4,11 12,4 20,11 20,22" fill="#e8892b" stroke="#000" stroke-width="1.2" stroke-linejoin="round"/></svg>
+</button>
+<button class="b" id="br" aria-label="Road">
+  <svg viewBox="0 0 24 24"><rect x="2" y="9.5" width="20" height="5" rx="1" transform="rotate(-35 12 12)" fill="#d64545" stroke="#000" stroke-width="1.2"/></svg>
+</button>
+<button class="b" id="bc" aria-label="City">
+  <svg viewBox="0 0 24 24"><polygon points="2,22 2,9 7,4 12,9 12,13 22,13 22,22" fill="#3b8be0" stroke="#000" stroke-width="1.2" stroke-linejoin="round"/></svg>
+</button>
+<button class="b" id="bd" aria-label="Development card">
+  <svg viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="2" fill="#8e5bd0" stroke="#000" stroke-width="1.2"/><text x="12" y="16.5" text-anchor="middle" font-size="12" font-weight="700" font-family="sans-serif" fill="#fff">?</text></svg>
+</button>
+<div id="p"></div>
+<script>
+const ALARM_SECS = 60, LOOP_SECS = 5, TRIM = 0.015, STEP = 5, MAX = 600;
+let SECS = +localStorage.getItem('secs') || 80;
+const t = document.getElementById('t'), h = document.getElementById('h');
+let ctx, alarmGain, endAt = 0, raf = 0, lock;
+
+let limiter;
+function scheduleAlarm(endPerf) {
+  ctx = ctx || new (window.AudioContext || window.webkitAudioContext)();
+  if (!limiter) {
+    // Loudness: drive the clip 3x into a soft clipper, so it gets much louder without harsh clipping.
+    limiter = ctx.createWaveShaper();
+    const c = new Float32Array(4097);
+    for (let i = 0; i < c.length; i++) c[i] = Math.tanh(3 * (i / 2048 - 1)) / Math.tanh(3);
+    limiter.curve = c;
+    limiter.oversample = '2x';
+    limiter.connect(ctx.destination);
+  }
+  if (alarmGain) alarmGain.disconnect();          // cancels any previously scheduled alarm
+  const g = alarmGain = ctx.createGain();
+  g.gain.value = 1.25;                            // brings the clip's peak to full scale before the clipper
+  g.connect(limiter);
+  // Recorded fart clip (sounds/fart.mp3, 3 s, supplied by the user as royalty free).
+  fart = fart || fetch('sounds/fart.mp3').then(r => r.arrayBuffer()).then(b => ctx.decodeAudioData(b));
+  Promise.all([fart, ctx.resume()]).then(([buf]) => {
+    if (g !== alarmGain) return;                  // a newer restart replaced this one
+    // Scheduled on the audio clock up front, so it fires even if JS timers get throttled.
+    // Start early by the device's audio output delay so the sound lands on zero, not after it.
+    // getOutputTimestamp pairs "audio time now leaving the speaker" with the page clock.
+    const ts = ctx.getOutputTimestamp ? ctx.getOutputTimestamp() : {};
+    const latency = (ctx.outputLatency || 0) + (ctx.baseLatency || 0);
+    const start = ts.performanceTime
+      ? ts.contextTime + (endPerf - ts.performanceTime) / 1000
+      : ctx.currentTime + (endPerf - performance.now()) / 1000 - latency;
+    for (let at = start; at < start + ALARM_SECS; at += LOOP_SECS) {
+      const s = ctx.createBufferSource();
+      s.buffer = buf;
+      s.connect(g);
+      s.start(Math.max(0, at), TRIM);
+    }
+  });
+}
+
+let fart;
+
+function tick() {
+  const left = Math.ceil((endAt - performance.now()) / 1000);
+  if (left > 0) {
+    t.textContent = left;
+    raf = requestAnimationFrame(tick);
+  } else {
+    t.textContent = '0';
+    h.textContent = 'tap to restart';
+    document.body.classList.add('done');
+    if (navigator.vibrate) navigator.vibrate([400, 200, 400, 200, 400]);
+  }
+}
+
+async function restart() {
+  endAt = performance.now() + SECS * 1000;
+  scheduleAlarm(endAt);
+  document.body.classList.remove('done');
+  h.textContent = 'tap to restart';
+  cancelAnimationFrame(raf);
+  tick();
+  keepAwake();
+}
+
+// Keep the screen on (needs https). The lock is dropped whenever the page is hidden,
+// so it is requested again on every tap and whenever the page becomes visible.
+async function keepAwake() {
+  try { lock = await navigator.wakeLock.request('screen'); } catch (e) {}
+}
+
+// Duration picker: swipe the strip, the centred number becomes the duration.
+const p = document.getElementById('p');
+for (let s = STEP; s <= MAX; s += STEP) {
+  const d = document.createElement('div');
+  d.textContent = s;
+  p.appendChild(d);
+}
+const items = [...p.children];
+function centred() {
+  const i = Math.round(p.scrollLeft / items[0].offsetWidth);
+  return Math.max(0, Math.min(items.length - 1, i));
+}
+function pick() {
+  const i = centred();
+  items.forEach((d, j) => d.classList.toggle('sel', j === i));
+  SECS = (i + 1) * STEP;
+  localStorage.setItem('secs', SECS);
+  // Only touch the big display when no countdown is running; otherwise it applies on next tap.
+  if (performance.now() >= endAt && !document.body.classList.contains('done')) t.textContent = SECS;
+}
+t.textContent = SECS;
+p.scrollLeft = (Math.round(SECS / STEP) - 1) * items[0].offsetWidth;
+pick();
+p.addEventListener('scroll', pick, { passive: true });
+p.addEventListener('pointerdown', e => e.stopPropagation());
+
+// Sound buttons.
+// Voice lines are WAV clips generated on the PC (phone text-to-speech proved unreliable).
+// `rate` is playback speed: below 1 is slower and deeper, above 1 faster and higher.
+const clips = {};
+let voice;
+async function say(name, rate, delay) {
+  ctx = ctx || new (window.AudioContext || window.webkitAudioContext)();
+  ctx.resume();
+  clips[name] = clips[name] || fetch(name + '.wav').then(r => r.arrayBuffer()).then(b => ctx.decodeAudioData(b));
+  const buf = await clips[name];
+  if (voice) try { voice.stop(); } catch (e) {}
+  const g = ctx.createGain();
+  g.gain.value = 1.6;
+  voice = ctx.createBufferSource();
+  voice.buffer = buf;
+  voice.playbackRate.value = rate;
+  voice.connect(g).connect(ctx.destination);
+  voice.start(ctx.currentTime + (delay || 0));
+}
+// Original 80s-style stadium-rock sting (not a copy of any song's melody).
+function rockSting() {
+  ctx = ctx || new (window.AudioContext || window.webkitAudioContext)();
+  ctx.resume();
+  const now = ctx.currentTime + 0.03, out = ctx.createGain(), lpf = ctx.createBiquadFilter();
+  out.gain.value = 0.22; lpf.type = 'lowpass'; lpf.frequency.value = 2600;
+  lpf.connect(out).connect(ctx.destination);
+  const note = (f, at, dur, type) => {
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.type = type || 'sawtooth'; o.frequency.value = f;
+    g.gain.setValueAtTime(0, now + at);
+    g.gain.linearRampToValueAtTime(1, now + at + 0.01);
+    g.gain.setValueAtTime(1, now + at + dur * 0.7);
+    g.gain.linearRampToValueAtTime(0, now + at + dur);
+    o.connect(g).connect(lpf); o.start(now + at); o.stop(now + at + dur + 0.02);
+  };
+  const E = 82.41;
+  [[4, 0, .2], [5, .2, .2], [6, .4, .2]].forEach(([m, at, d]) => note(E * m, at, d));   // rising arpeggio
+  [4, 5, 6, 8].forEach(m => note(E * m * 1.003, 0.6, 1.3));                                // big held chord
+  note(E, 0, 1.9, 'square');                                                               // bass
+  [0, 0.6].forEach(at => {                                                                 // kick
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.frequency.setValueAtTime(160, now + at);
+    o.frequency.exponentialRampToValueAtTime(40, now + at + 0.15);
+    g.gain.setValueAtTime(3, now + at);
+    g.gain.exponentialRampToValueAtTime(0.01, now + at + 0.2);
+    o.connect(g).connect(out); o.start(now + at); o.stop(now + at + 0.22);
+  });
+}
+const btn = (id, fn) => {
+  const b = document.getElementById(id);
+  b.addEventListener('pointerdown', e => e.stopPropagation());   // don't restart the timer
+  b.addEventListener('click', fn);
+};
+// Two quick car-horn toots.
+function honk() {
+  ctx = ctx || new (window.AudioContext || window.webkitAudioContext)();
+  ctx.resume();
+  const now = ctx.currentTime + 0.03;
+  [[0, 0.2], [0.28, 0.45]].forEach(([at, dur]) => [392, 494].forEach(f => {
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.type = 'square'; o.frequency.value = f;
+    g.gain.setValueAtTime(0.3, now + at);
+    g.gain.setValueAtTime(0, now + at + dur);
+    o.connect(g).connect(ctx.destination); o.start(now + at); o.stop(now + at + dur + 0.01);
+  }));
+}
+// Slow, deliberate, slightly nasal drawl; pitch and pacing are all text-to-speech allows.
+btn('bs', () => say('settlement', 0.88));
+btn('bd', () => say('dev', 1));
+btn('br', () => { honk(); say('road', 1.2, 0.75); });
+btn('bc', () => { rockSting(); say('city', 1.1, 1.95); });   // right after the sting ends
+
+document.getElementById('guard').addEventListener('pointerdown', e => e.stopPropagation());
+document.body.addEventListener('pointerdown', restart);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) keepAwake();
+  if (!document.hidden && endAt) { cancelAnimationFrame(raf); tick(); }
+});
+</script>
+</body>
+</html>
