@@ -149,77 +149,52 @@ pick();
 p.addEventListener('scroll', pick, { passive: true });
 p.addEventListener('pointerdown', e => e.stopPropagation());
 
-// Sound buttons.
-// Voice lines are WAV clips generated on the PC (phone text-to-speech proved unreliable).
-// `rate` is playback speed: below 1 is slower and deeper, above 1 faster and higher.
-const clips = {};
+// Sound buttons: recorded clips in sounds/. On first load each clip is measured so that
+// silence at the start and end is skipped and all four play at a similar loudness.
+const clips = {}, TARGET_RMS = 0.16, SILENCE = 0.02;
 let voice;
-async function say(name, rate, delay) {
+function prep(buf) {
+  const n = buf.length, sr = buf.sampleRate, ch = [];
+  for (let c = 0; c < buf.numberOfChannels; c++) ch.push(buf.getChannelData(c));
+  const amp = i => { let m = 0; for (const d of ch) m = Math.max(m, Math.abs(d[i])); return m; };
+  let first = 0, last = n - 1;
+  while (first < n && amp(first) < SILENCE) first++;
+  while (last > first && amp(last) < SILENCE) last--;
+  first = Math.max(0, first - Math.floor(sr * 0.01));          // keep 10 ms before the first sound
+  last = Math.min(n - 1, last + Math.floor(sr * 0.05));        // and 50 ms of tail
+  let sum = 0, cnt = 0, peak = 0;
+  for (let i = first; i <= last; i++) {
+    const v = amp(i);
+    peak = Math.max(peak, v);
+    if (v >= SILENCE) { sum += v * v; cnt++; }                 // loudness of the audible parts only
+  }
+  const rms = Math.sqrt(sum / (cnt || 1)) || 1;
+  return { buf, offset: first / sr, dur: (last - first + 1) / sr, rms, peak,
+           gain: Math.min(TARGET_RMS / rms, 0.98 / (peak || 1)) };   // match loudness, never clip
+}
+async function say(name) {
   ctx = ctx || new (window.AudioContext || window.webkitAudioContext)();
   ctx.resume();
-  clips[name] = clips[name] || fetch(name + '.wav').then(r => r.arrayBuffer()).then(b => ctx.decodeAudioData(b));
-  const buf = await clips[name];
+  clips[name] = clips[name] ||
+    fetch('sounds/' + name + '.mp3').then(r => r.arrayBuffer()).then(b => ctx.decodeAudioData(b)).then(prep);
+  const c = await clips[name];
   if (voice) try { voice.stop(); } catch (e) {}
   const g = ctx.createGain();
-  g.gain.value = 1.6;
+  g.gain.value = c.gain;
   voice = ctx.createBufferSource();
-  voice.buffer = buf;
-  voice.playbackRate.value = rate;
+  voice.buffer = c.buf;
   voice.connect(g).connect(ctx.destination);
-  voice.start(ctx.currentTime + (delay || 0));
-}
-// Original 80s-style stadium-rock sting (not a copy of any song's melody).
-function rockSting() {
-  ctx = ctx || new (window.AudioContext || window.webkitAudioContext)();
-  ctx.resume();
-  const now = ctx.currentTime + 0.03, out = ctx.createGain(), lpf = ctx.createBiquadFilter();
-  out.gain.value = 0.22; lpf.type = 'lowpass'; lpf.frequency.value = 2600;
-  lpf.connect(out).connect(ctx.destination);
-  const note = (f, at, dur, type) => {
-    const o = ctx.createOscillator(), g = ctx.createGain();
-    o.type = type || 'sawtooth'; o.frequency.value = f;
-    g.gain.setValueAtTime(0, now + at);
-    g.gain.linearRampToValueAtTime(1, now + at + 0.01);
-    g.gain.setValueAtTime(1, now + at + dur * 0.7);
-    g.gain.linearRampToValueAtTime(0, now + at + dur);
-    o.connect(g).connect(lpf); o.start(now + at); o.stop(now + at + dur + 0.02);
-  };
-  const E = 82.41;
-  [[4, 0, .2], [5, .2, .2], [6, .4, .2]].forEach(([m, at, d]) => note(E * m, at, d));   // rising arpeggio
-  [4, 5, 6, 8].forEach(m => note(E * m * 1.003, 0.6, 1.3));                                // big held chord
-  note(E, 0, 1.9, 'square');                                                               // bass
-  [0, 0.6].forEach(at => {                                                                 // kick
-    const o = ctx.createOscillator(), g = ctx.createGain();
-    o.frequency.setValueAtTime(160, now + at);
-    o.frequency.exponentialRampToValueAtTime(40, now + at + 0.15);
-    g.gain.setValueAtTime(3, now + at);
-    g.gain.exponentialRampToValueAtTime(0.01, now + at + 0.2);
-    o.connect(g).connect(out); o.start(now + at); o.stop(now + at + 0.22);
-  });
+  voice.start(0, c.offset, c.dur);
 }
 const btn = (id, fn) => {
   const b = document.getElementById(id);
   b.addEventListener('pointerdown', e => e.stopPropagation());   // don't restart the timer
   b.addEventListener('click', fn);
 };
-// Two quick car-horn toots.
-function honk() {
-  ctx = ctx || new (window.AudioContext || window.webkitAudioContext)();
-  ctx.resume();
-  const now = ctx.currentTime + 0.03;
-  [[0, 0.2], [0.28, 0.45]].forEach(([at, dur]) => [392, 494].forEach(f => {
-    const o = ctx.createOscillator(), g = ctx.createGain();
-    o.type = 'square'; o.frequency.value = f;
-    g.gain.setValueAtTime(0.3, now + at);
-    g.gain.setValueAtTime(0, now + at + dur);
-    o.connect(g).connect(ctx.destination); o.start(now + at); o.stop(now + at + dur + 0.01);
-  }));
-}
-// Slow, deliberate, slightly nasal drawl; pitch and pacing are all text-to-speech allows.
-btn('bs', () => say('settlement', 0.88));
-btn('bd', () => say('dev', 1));
-btn('br', () => { honk(); say('road', 1.2, 0.75); });
-btn('bc', () => { rockSting(); say('city', 1.1, 1.95); });   // right after the sting ends
+btn('bs', () => say('settlement'));
+btn('bd', () => say('dev'));
+btn('br', () => say('road'));
+btn('bc', () => say('city'));
 
 document.getElementById('guard').addEventListener('pointerdown', e => e.stopPropagation());
 document.body.addEventListener('pointerdown', restart);
