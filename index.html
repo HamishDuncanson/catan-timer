@@ -27,6 +27,9 @@
   /* Dead zone: taps from the bottom of the screen up to a bit above the buttons don't restart. */
   #guard{position:fixed;left:0;right:0;bottom:0;height:calc(12vh + 35vw);cursor:default;
          border-top:1px solid rgba(255,255,255,.08)}
+  /* Pause sits at the left end of the picker strip, on top of its faded edge. */
+  #pz{left:3vw;bottom:1.5vh;width:13vw;height:13vw;padding:3.4vw}
+  #pz.off{opacity:.35}
   #br{left:6.4vw} #bs{left:29.8vw} #bc{left:53.2vw} #bd{left:76.6vw}
   body.done{animation:flash .5s steps(1) infinite}
   @keyframes flash{0%{background:#c00}50%{background:#111}}
@@ -49,6 +52,9 @@
   <svg viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="2" fill="#8e5bd0" stroke="#000" stroke-width="1.2"/><text x="12" y="16.5" text-anchor="middle" font-size="12" font-weight="700" font-family="sans-serif" fill="#fff">?</text></svg>
 </button>
 <div id="p"></div>
+<button class="b off" id="pz" aria-label="Pause">
+  <svg viewBox="0 0 24 24"><path id="pzi" fill="#eee" d="M5 3h5v18H5zM14 3h5v18h-5z"/></svg>
+</button>
 <script>
 const ALARM_SECS = 60, LOOP_SECS = 5, TRIM = 0.015, STEP = 5, MAX = 600;
 let SECS = +localStorage.getItem('secs') || 80;
@@ -98,16 +104,19 @@ function tick() {
   const left = Math.ceil((endAt - performance.now()) / 1000);
   if (left > 0) {
     t.textContent = left;
+    pz.classList.remove('off');
     raf = requestAnimationFrame(tick);
   } else {
     t.textContent = '0';
     h.textContent = 'tap to restart';
     document.body.classList.add('done');
+    pz.classList.add('off');
     if (navigator.vibrate) navigator.vibrate([400, 200, 400, 200, 400]);
   }
 }
 
 async function restart() {
+  setPaused(0);
   endAt = performance.now() + SECS * 1000;
   scheduleAlarm(endAt);
   document.body.classList.remove('done');
@@ -116,6 +125,34 @@ async function restart() {
   tick();
   keepAwake();
 }
+
+// Pause / resume. While paused, `pausedLeft` holds the milliseconds remaining.
+let pausedLeft = 0;
+const pz = document.getElementById('pz'), pzi = document.getElementById('pzi');
+function setPaused(ms) {
+  pausedLeft = ms;
+  pzi.setAttribute('d', ms ? 'M6 3l14 9-14 9z' : 'M5 3h5v18H5zM14 3h5v18h-5z');
+  pz.setAttribute('aria-label', ms ? 'Resume' : 'Pause');
+}
+function running() { return !pausedLeft && endAt > performance.now(); }
+function togglePause() {
+  if (pausedLeft) {                                // resume
+    endAt = performance.now() + pausedLeft;
+    setPaused(0);
+    scheduleAlarm(endAt);
+    h.textContent = 'tap to restart';
+    tick();
+    keepAwake();
+  } else if (running()) {                          // pause
+    setPaused(endAt - performance.now());
+    cancelAnimationFrame(raf);
+    if (alarmGain) { alarmGain.disconnect(); alarmGain = null; }   // cancel the scheduled alarm
+    h.textContent = 'paused';
+  }
+  pz.classList.toggle('off', !pausedLeft && !running());
+}
+pz.addEventListener('pointerdown', e => e.stopPropagation());   // don't restart the timer
+pz.addEventListener('click', togglePause);
 
 // Keep the screen on (needs https). The lock is dropped whenever the page is hidden,
 // so it is requested again on every tap and whenever the page becomes visible.
@@ -141,7 +178,7 @@ function pick() {
   SECS = (i + 1) * STEP;
   localStorage.setItem('secs', SECS);
   // Only touch the big display when no countdown is running; otherwise it applies on next tap.
-  if (performance.now() >= endAt && !document.body.classList.contains('done')) t.textContent = SECS;
+  if (!pausedLeft && performance.now() >= endAt && !document.body.classList.contains('done')) t.textContent = SECS;
 }
 t.textContent = SECS;
 p.scrollLeft = (Math.round(SECS / STEP) - 1) * items[0].offsetWidth;
@@ -200,7 +237,7 @@ document.getElementById('guard').addEventListener('pointerdown', e => e.stopProp
 document.body.addEventListener('pointerdown', restart);
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) keepAwake();
-  if (!document.hidden && endAt) { cancelAnimationFrame(raf); tick(); }
+  if (!document.hidden && endAt && !pausedLeft) { cancelAnimationFrame(raf); tick(); }
 });
 </script>
 </body>
