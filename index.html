@@ -30,6 +30,7 @@
   /* Pause sits at the left end of the picker strip, on top of its faded edge. */
   #pz{left:3vw;bottom:1.5vh;width:13vw;height:13vw;padding:3.4vw}
   #pz.off{opacity:.35}
+  body.paused #t{color:#666}
   #bf{right:3vw;bottom:1.5vh;width:13vw;height:13vw;padding:3vw}
   #br{left:6.4vw} #bs{left:29.8vw} #bc{left:53.2vw} #bd{left:76.6vw}
   body.done{animation:flash .5s steps(1) infinite}
@@ -135,6 +136,7 @@ let pausedLeft = 0;
 const pz = document.getElementById('pz'), pzi = document.getElementById('pzi');
 function setPaused(ms) {
   pausedLeft = ms;
+  document.body.classList.toggle('paused', !!ms);
   pzi.setAttribute('d', ms ? 'M6 3l14 9-14 9z' : 'M5 3h5v18H5zM14 3h5v18h-5z');
   pz.setAttribute('aria-label', ms ? 'Resume' : 'Pause');
 }
@@ -213,7 +215,7 @@ function prep(buf) {
   return { buf, offset: first / sr, dur: (last - first + 1) / sr, rms, peak,
            gain: Math.min(TARGET_RMS / rms, 0.98 / (peak || 1)) };   // match loudness, never clip
 }
-async function say(name) {
+async function say(name, fixedGain) {   // fixedGain skips the loudness matching
   ctx = ctx || new (window.AudioContext || window.webkitAudioContext)();
   ctx.resume();
   clips[name] = clips[name] ||
@@ -221,7 +223,7 @@ async function say(name) {
   const c = await clips[name];
   if (voice) try { voice.stop(); } catch (e) {}
   const g = ctx.createGain();
-  g.gain.value = c.gain;
+  g.gain.value = fixedGain || c.gain;
   voice = ctx.createBufferSource();
   voice.buffer = c.buf;
   voice.connect(g).connect(ctx.destination);
@@ -236,7 +238,7 @@ btn('bs', () => say('settlement'));
 btn('bd', () => say('dev'));
 btn('br', () => say('road'));
 btn('bc', () => say('city'));
-btn('bf', () => say('faaah'));
+btn('bf', () => say('faaah', 1));
 
 document.getElementById('guard').addEventListener('pointerdown', e => e.stopPropagation());
 document.body.addEventListener('pointerdown', restart);
