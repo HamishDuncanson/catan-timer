@@ -33,10 +33,10 @@
   #guard{position:fixed;left:0;right:0;bottom:0;height:calc(12vh + 35vw);cursor:default;
          border-top:1px solid rgba(255,255,255,.08)}
   /* Pause sits at the left end of the picker strip, on top of its faded edge. */
-  #pz{left:3vw;bottom:1.5vh;width:13vw;height:13vw;padding:3.4vw}
+  #pz{left:3vw;bottom:1vh;padding:4.6vw}
   #pz.off{opacity:.35}
   body.paused #t{color:#666}
-  #bf{right:3vw;bottom:1.5vh;width:13vw;height:13vw;padding:3vw}
+  #bf{right:3vw;bottom:1vh;padding:4.2vw}
   #br{left:6.4vw} #bs{left:29.8vw} #bc{left:53.2vw} #bd{left:76.6vw}
   body.done{animation:flash .5s steps(1) infinite}
   @keyframes flash{0%{background:#c00}50%{background:#111}}
@@ -67,7 +67,7 @@
   <svg viewBox="0 0 24 24"><path id="pzi" fill="#eee" d="M5 3h5v18H5zM14 3h5v18h-5z"/></svg>
 </button>
 <script>
-const ALARM_SECS = 60, LOOP_SECS = 5, TRIM = 0.015, STEP = 5, MAX = 600;
+const ALARM_SECS = 60, LOOP_SECS = 5, TRIM = 0.015, LEAD = 0.15, STEP = 5, MAX = 600;
 let SECS = +localStorage.getItem('secs') || 80;
 const t = document.getElementById('t'), h = document.getElementById('h');
 let ctx, alarmGain, endAt = 0, raf = 0, lock;
@@ -100,7 +100,8 @@ function scheduleAlarm(endPerf) {
     const start = ts.performanceTime
       ? ts.contextTime + (endPerf - ts.performanceTime) / 1000
       : ctx.currentTime + (endPerf - performance.now()) / 1000 - latency;
-    for (let at = start; at < start + ALARM_SECS; at += LOOP_SECS) {
+    // LEAD: phones under-report their audio delay, so start a little early on top of that.
+    for (let at = start - LEAD; at < start + ALARM_SECS; at += LOOP_SECS) {
       const s = ctx.createBufferSource();
       s.buffer = buf;
       s.connect(g);
